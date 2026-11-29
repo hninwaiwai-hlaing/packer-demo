@@ -1,43 +1,64 @@
 #!/bin/bash
-set -euo pipefail
+set -e
 
 exec > >(sudo tee -a /var/log/userdata.log) 2>&1
 
-ZIP=/home/ec2-user/fake-service.zip
-BIN=/usr/local/bin/customer-profile-service
+REPO="nicholasjackson/fake-service"
+DOWNLOAD_FILE="/home/ec2-user/fake-service-download"
+BIN="/usr/local/bin/customer-profile-service"
+EXTRACT_DIR="/home/ec2-user/fake-service-extracted"
 
-# Ensure unzip exists
-command -v unzip >/dev/null 2>&1 || sudo dnf install -y unzip
+# Install required tools
+sudo dnf install -y unzip jq tar
 
-# Wait for the zip to exist and be valid
-for i in $(seq 1 120); do
-  if [ -f "$ZIP" ] && unzip -tq "$ZIP" >/dev/null 2>&1; then
-    echo "zip is ready"
-    break
-  fi
-  sleep 5
-done
+# Get the latest release information
+API_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")
 
-unzip -tq "$ZIP" >/dev/null 2>&1 || {
-  echo "ERROR: zip missing or corrupt"
+# Find the Linux AMD64 archive
+ASSET_URL=$(echo "$API_JSON" | jq -r '
+  .assets[]
+  | select(.name | test("linux.*(amd64|x86_64).*(zip|tar.gz|tgz)"; "i"))
+  | .browser_download_url
+' | head -n 1)
+
+if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
+  echo "ERROR: No Linux AMD64 archive found."
   exit 1
-}
+fi
 
-# Extract and install the binary
-cd /home/ec2-user
-unzip -o fake-service.zip
+echo "Downloading: $ASSET_URL"
 
-sudo mv -f fake-service "$BIN"
+# Download and extract
+curl -fL --retry 3 -o "$DOWNLOAD_FILE" "$ASSET_URL"
+
+rm -rf "$EXTRACT_DIR"
+mkdir -p "$EXTRACT_DIR"
+
+if [[ "$ASSET_URL" == *.zip ]]; then
+  unzip -o "$DOWNLOAD_FILE" -d "$EXTRACT_DIR"
+else
+  tar -xzf "$DOWNLOAD_FILE" -C "$EXTRACT_DIR"
+fi
+
+# Find and install the binary
+BINARY_PATH=$(find "$EXTRACT_DIR" -type f -name "fake-service*" | head -n 1)
+
+if [ -z "$BINARY_PATH" ]; then
+  echo "ERROR: fake-service binary not found."
+  exit 1
+fi
+
+sudo mv -f "$BINARY_PATH" "$BIN"
 sudo chmod +x "$BIN"
 
-# Create service user and set ownership
+# Create service user
 id customer-profile-admin >/dev/null 2>&1 || sudo useradd -r -s /sbin/nologin customer-profile-admin
 sudo chown customer-profile-admin:customer-profile-admin "$BIN"
 
-# Create the systemd unit
+# Create systemd service
 sudo tee /etc/systemd/system/customer-profile.service <<'EOF'
 [Unit]
-Description=HashiCorp demo customer-profile-service
+Description=Customer Profile Fake Service
 After=network-online.target
 Wants=network-online.target
 
@@ -58,4 +79,5 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable customer-profile.service
-sudo systemctl status customer-profile.service --no-pager || true
+
+echo "customer-profile-service installed successfully."

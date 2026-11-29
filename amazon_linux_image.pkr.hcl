@@ -1,12 +1,3 @@
-packer {
-  required_plugins {
-    amazon = {
-      source  = "github.com/hashicorp/amazon"
-      version = ">= 1.8.4"
-    }
-  }
-}
-
 source "amazon-ebs" "amazon-linux-customer-profile" {
   ami_name      = "${var.owner}-amazon-linux-customer-profile-fake-service-{{timestamp}}"
   region        = "${var.aws_region}"
@@ -32,11 +23,6 @@ build {
   sources = [
     "source.amazon-ebs.amazon-linux-customer-profile"
   ]
-
-  provisioner "file" {
-    source      = "${path.root}/scripts/fake-service.zip"
-    destination = "/home/ec2-user/fake-service.zip"
-  }
 
   provisioner "shell" {
     script = "${path.root}/scripts/customer_profile_userdata.sh"
@@ -71,11 +57,6 @@ build {
     "source.amazon-ebs.amazon-linux-account"
   ]
 
-  provisioner "file" {
-    source      = "${path.root}/scripts/fake-service.zip"
-    destination = "/home/ec2-user/fake-service.zip"
-  }
-
   provisioner "shell" {
     script = "${path.root}/scripts/account_userdata.sh"
 
@@ -108,11 +89,6 @@ build {
   sources = [
     "source.amazon-ebs.amazon-linux-statement"
   ]
-
-  provisioner "file" {
-    source      = "${path.root}/scripts/fake-service.zip"
-    destination = "/home/ec2-user/fake-service.zip"
-  }
 
   provisioner "shell" {
     script = "${path.root}/scripts/statement_userdata.sh"

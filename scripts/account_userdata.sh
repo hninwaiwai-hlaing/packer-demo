@@ -1,37 +1,64 @@
 #!/bin/bash
-exec > >(tee -a /var/log/userdata.log) 2>&1
+set -e
 
-ZIP=/home/ec2-user/fake-service.zip
-BIN=/usr/local/bin/account-service
+exec > >(sudo tee -a /var/log/userdata.log) 2>&1
 
-# make sure unzip exists (AL2023 minimal images may lack it)
-command -v unzip >/dev/null || dnf install -y unzip
+REPO="nicholasjackson/fake-service"
+DOWNLOAD_FILE="/home/ec2-user/fake-service-download"
+BIN="/usr/local/bin/customer-profile-service"
+EXTRACT_DIR="/home/ec2-user/fake-service-extracted"
 
-# wait until the zip exists AND is complete (max ~10 min)
-for i in $(seq 1 120); do
-  if [ -f "$ZIP" ] && unzip -tq "$ZIP" >/dev/null 2>&1; then
-    echo "zip is ready"; break
-  fi
-  sleep 5
-done
-unzip -tq "$ZIP" >/dev/null 2>&1 || { echo "ERROR: zip missing or corrupt"; exit 1; }
+# Install required tools
+sudo dnf install -y unzip jq tar
 
-# unzip
-cd /home/ec2-user
-unzip -o fake-service.zip
+# Get the latest release information
+API_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")
 
-# install binary
-mv -f fake-service "$BIN"
-chmod +x "$BIN"
+# Find the Linux AMD64 archive
+ASSET_URL=$(echo "$API_JSON" | jq -r '
+  .assets[]
+  | select(.name | test("linux.*(amd64|x86_64).*(zip|tar.gz|tgz)"; "i"))
+  | .browser_download_url
+' | head -n 1)
 
-# create user and set ownership
-id account-admin >/dev/null 2>&1 || useradd -r -s /sbin/nologin account-admin
-chown account-admin:account-admin "$BIN"
+if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
+  echo "ERROR: No Linux AMD64 archive found."
+  exit 1
+fi
 
-# systemd unit
-tee /etc/systemd/system/account.service << 'EOF'
+echo "Downloading: $ASSET_URL"
+
+# Download and extract
+curl -fL --retry 3 -o "$DOWNLOAD_FILE" "$ASSET_URL"
+
+rm -rf "$EXTRACT_DIR"
+mkdir -p "$EXTRACT_DIR"
+
+if [[ "$ASSET_URL" == *.zip ]]; then
+  unzip -o "$DOWNLOAD_FILE" -d "$EXTRACT_DIR"
+else
+  tar -xzf "$DOWNLOAD_FILE" -C "$EXTRACT_DIR"
+fi
+
+# Find and install the binary
+BINARY_PATH=$(find "$EXTRACT_DIR" -type f -name "fake-service*" | head -n 1)
+
+if [ -z "$BINARY_PATH" ]; then
+  echo "ERROR: fake-service binary not found."
+  exit 1
+fi
+
+sudo mv -f "$BINARY_PATH" "$BIN"
+sudo chmod +x "$BIN"
+
+# Create service user
+id account-admin >/dev/null 2>&1 || sudo useradd -r -s /sbin/nologin account-admin
+sudo chown account-admin:account-admin "$BIN"
+
+# Create systemd service
+sudo tee /etc/systemd/system/account.service <<'EOF'
 [Unit]
-Description=HashiCorp demo account-service
+Description=Account Fake Service
 After=network-online.target
 Wants=network-online.target
 
@@ -51,5 +78,6 @@ WantedBy=multi-user.target
 EOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now account.service
-sudo systemctl status account.service --no-pager
+sudo systemctl enable account.service
+
+echo "account-service installed successfully."
